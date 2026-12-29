@@ -629,13 +629,7 @@ function runFollowupFlow(intent, subtype, ctx) {
   ctx._lastIntent = intent;
   ctx._lastSubtype = subtype;
 
-  const DEFAULT_MAX_FOLLOWUPS = Number(process.env.MAX_FOLLOWUPS_PER_INTENT || 6);
-  const MAX_FOLLOWUPS_BY_INTENT = { airco: 0 };
-
-  const maxForIntent =
-    Object.prototype.hasOwnProperty.call(MAX_FOLLOWUPS_BY_INTENT, intent)
-      ? Number(MAX_FOLLOWUPS_BY_INTENT[intent])
-      : DEFAULT_MAX_FOLLOWUPS;
+  const maxForIntent = followupLimit(intent);
 
   const alreadyAsked = Number(ctx.askedCount[intent] || 0);
   if (alreadyAsked >= maxForIntent) return { done: true };
@@ -772,12 +766,33 @@ const db = new Firestore();
 const SESSIONS = db.collection("chat_sessions");
 
 // ====== Helpers ======
+function followupLimit(intent) {
+  return intent === "airco" ? 0 : Number(process.env.MAX_FOLLOWUPS_PER_INTENT || 6);
+}
+
+function computeMissing(sessionObj) {
+  const intentNow = sessionObj?.state?.intent;
+  if (!intentNow) return [];
+
+  const req = (REQUIRED_SLOTS && REQUIRED_SLOTS[intentNow]) ? REQUIRED_SLOTS[intentNow] : [];
+  const answered = sessionObj?.state?.ctx?.answered || {};
+
+  const hasAnswered = (k) => {
+    if (!k) return false;
+    if (!Object.prototype.hasOwnProperty.call(answered, k)) return false;
+    const v = answered[k];
+    return v !== null && v !== undefined && String(v).trim().length > 0;
+  };
+
+  return req.filter((k) => !hasAnswered(k));
+}
+
 function shouldEarlyExit(sessionObj) {
   const intent = sessionObj?.state?.intent;
   if (!intent) return false;
 
   const asked = sessionObj?.state?.ctx?.askedCount?.[intent] || 0;
-  if (asked < MAX_FOLLOWUPS_PER_INTENT) return false;
+  if (asked < followupLimit(intent)) return false;
 
   const missing = computeMissing(sessionObj);
   return missing.length > 0;
@@ -1895,23 +1910,6 @@ Kunnen jullie een richtprijs + snelste volgende stap geven?
 
 const BUILD = process.env.BUILD_TAG || "2026-01-25_v1";
 
-function computeMissing(sessionObj) {
-  const intentNow = sessionObj?.state?.intent;
-  if (!intentNow) return [];
-
-  const req = (REQUIRED_SLOTS && REQUIRED_SLOTS[intentNow]) ? REQUIRED_SLOTS[intentNow] : [];
-  const answered = sessionObj?.state?.ctx?.answered || {};
-
-  const hasAnswered = (k) => {
-    if (!k) return false;
-    if (!Object.prototype.hasOwnProperty.call(answered, k)) return false;
-    const v = answered[k];
-    return v !== null && v !== undefined && String(v).trim().length > 0;
-  };
-
-  return req.filter((k) => !hasAnswered(k));
-}
-
 function respond(resObj, sessionObj, payload) {
   // safety
   payload ||= {};
@@ -2001,23 +1999,6 @@ if (!payload.noFollowup && shouldEarlyExit(sessionObj)) {
   payload.answeredKeys = Object.keys(sessionObj?.state?.ctx?.answered || {});
 
   return resObj.status(200).json(payload);
-}
-
-
-function computeMissing(sessionObj) {
-  const intentNow = sessionObj?.state?.intent;
-  if (!intentNow) return [];
-
-  const req = REQUIRED_SLOTS[intentNow] || [];
-  const answered = sessionObj?.state?.ctx?.answered || {};
-
-  const hasAnswered = (k) => {
-    if (!Object.prototype.hasOwnProperty.call(answered, k)) return false;
-    const v = answered[k];
-    return v !== null && v !== undefined && String(v).trim().length > 0;
-  };
-
-  return req.filter(k => !hasAnswered(k));
 }
 
     // ---------- Hard failsafe: no intent ----------
@@ -2495,7 +2476,10 @@ function computeMissing(sessionObj) {
     console.error(err);
     return res.status(500).json({ error: "Internal error" });
   }
-}; // <-- sluit app.post(...) / handler af
+};
+
+app.post("/chat", chatHandler);
+module.exports.app = app;
 
 // Cloud Run: must listen on PORT
 const port = process.env.PORT || 8080;
